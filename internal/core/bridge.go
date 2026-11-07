@@ -5,13 +5,18 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 )
 
 // bridgeMessage is the JSON payload posted by injected binding shims.
+// Event is set when page script calls __webviewgo.emit. Bind is set for
+// function calls.
 type bridgeMessage struct {
-	Bind string          `json:"bind"`
-	Args json.RawMessage `json:"args"`
-	CB   string          `json:"cb"`
+	Bind    string          `json:"bind"`
+	Args    json.RawMessage `json:"args"`
+	CB      string          `json:"cb"`
+	Event   string          `json:"event"`
+	Payload json.RawMessage `json:"payload"`
 }
 
 // bridgeBindings holds the registered handlers for a binding name.
@@ -53,10 +58,29 @@ func isValidBridgeCallbackID(cb string) bool {
 }
 
 // bindRejectScript builds a promise rejection for cb. cb must already be
-// validated with isValidBridgeCallbackID.
+// validated with isValidBridgeCallbackID. The id is passed as a JSON string
+// into the closure-held settle function, so it cannot break out of the call.
 func bindRejectScript(cb, errMsg string) string {
-	es, _ := json.Marshal(errMsg)
-	return fmt.Sprintf("window['%s'].reject(new Error(%s)); delete window['%s'];", cb, es, cb)
+	return settleScript(cb, false, "new Error("+string(mustJSON(errMsg))+")")
+}
+
+func settleScript(cb string, ok bool, jsValue string) string {
+	flag := "false"
+	if ok {
+		flag = "true"
+	}
+	if jsValue == "" {
+		jsValue = "undefined"
+	}
+	return fmt.Sprintf("window.__webviewgo&&window.__webviewgo.settle(%s,%s,%s);", mustJSON(cb), flag, jsValue)
+}
+
+func mustJSON(v any) json.RawMessage {
+	b, err := json.Marshal(v)
+	if err != nil {
+		b, _ = json.Marshal(fmt.Sprint(v))
+	}
+	return b
 }
 
 // dispatchBridgeMessage handles a goBridge postMessage from page JavaScript.
@@ -77,6 +101,7 @@ func dispatchBridgeMessage(host bridgeHost, msg bridgeMessage) {
 
 	bindName := msg.Bind
 	go func() {
+		start := time.Now()
 		defer func() {
 			if r := recover(); r != nil {
 				log.Error("binding callback panic", "name", bindName, "recover", r)
@@ -96,6 +121,7 @@ func dispatchBridgeMessage(host bridgeHost, msg bridgeMessage) {
 			return
 		}
 		host.enqueueScript(script)
+		log.Debug("bridge call", "bind", bindName, "ms", time.Since(start).Milliseconds())
 	}()
 }
 
@@ -107,6 +133,19 @@ func parseBridgeMessage(host bridgeHost, body string) bool {
 		host.logger().Error("failed to unmarshal bridge message", "error", err)
 		return false
 	}
+	if msg.Event != "" {
+		// Page events arrive on the WebKit, GTK, or WebView2 UI thread.
+		// Listeners run on another goroutine so they can call back into the
+		// webview without deadlocking that thread.
+		if eh, ok := host.(interface {
+			emitEvent(string, json.RawMessage)
+		}); ok {
+			payload := append(json.RawMessage(nil), msg.Payload...)
+			name := msg.Event
+			go eh.emitEvent(name, payload)
+		}
+		return true
+	}
 	dispatchBridgeMessage(host, msg)
 	return true
 }
@@ -116,19 +155,25 @@ type platformBridgeHost struct {
 	term    func() bool
 	enqueue func(string)
 	log     *slog.Logger
+	event   func(string, json.RawMessage)
 }
 
 func (h platformBridgeHost) lookupBinding(name string) bridgeBindings { return h.lookup(name) }
 func (h platformBridgeHost) isTerminated() bool                       { return h.term() }
 func (h platformBridgeHost) enqueueScript(script string)              { h.enqueue(script) }
 func (h platformBridgeHost) logger() *slog.Logger                     { return h.log }
+func (h platformBridgeHost) emitEvent(name string, payload json.RawMessage) {
+	if h.event != nil {
+		h.event(name, payload)
+	}
+}
 
 func newPlatformBridgeHost(
 	lookup func(name string) bridgeBindings,
 	term func() bool,
 	enqueue func(string),
 	log *slog.Logger,
-) bridgeHost {
+) platformBridgeHost {
 	if log == nil {
 		log = slog.Default()
 	}

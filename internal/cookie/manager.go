@@ -2,6 +2,7 @@ package cookie
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"sync"
@@ -9,12 +10,24 @@ import (
 	"github.com/tituscheng/webviewgo/internal/types"
 )
 
+// syncHook is one webview's native cookie push. Several windows can share a
+// manager; flush fans out to every live hook.
+type syncHook struct {
+	id uint64
+	fn func([]types.Cookie) error
+}
+
 // Manager coordinates the SQLite store, optional native sync, and the Jar.
 type Manager struct {
 	store     *Store
 	sessionID string
 	mu        sync.RWMutex
-	onSync    func([]types.Cookie) error // optional native sync callback
+	applyMu   sync.Mutex // serializes flush and ingest
+	onSync    func([]types.Cookie) error
+	hooks     []syncHook
+	syncSeq   uint64
+	flushGen  uint64
+	flushing  int
 }
 
 // NewManager opens a manager backed by the store at the given path.
@@ -77,21 +90,14 @@ func (m *Manager) SaveSession(sessionID string) error {
 }
 
 // LoadSession makes sessionID the active session and pushes its cookies
-// (plus shared persistent cookies) to the native store. Subsequent writes
+// (plus shared persistent cookies) to every native store. Subsequent writes
 // flush against this session.
 func (m *Manager) LoadSession(sessionID string) error {
-	ctx := context.Background()
 	m.mu.Lock()
 	m.sessionID = sessionID
-	onSync := m.onSync
 	m.mu.Unlock()
-
-	cookies, err := m.store.SyncSet(ctx, sessionID)
-	if err != nil {
+	if err := m.flush(context.Background()); err != nil {
 		return fmt.Errorf("cookie: load session: %w", err)
-	}
-	if onSync != nil {
-		return onSync(cookies)
 	}
 	return nil
 }
@@ -111,27 +117,85 @@ func (m *Manager) Close() error {
 	return m.store.Close()
 }
 
-// SetSyncCallback registers a callback to push cookies to the native store.
+// SetSyncCallback registers the legacy single native-sync callback.
 func (m *Manager) SetSyncCallback(fn func([]types.Cookie) error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.onSync = fn
 }
 
-// flush calls the sync callback if registered. It pushes only the active
-// session's cookies plus shared persistent cookies, never other sessions',
-// so session isolation is preserved in the native cookie store.
-func (m *Manager) flush(ctx context.Context) error {
+// PushSync registers fn alongside any other live windows and returns a
+// function that removes only that registration.
+func (m *Manager) PushSync(fn func([]types.Cookie) error) func() {
+	if fn == nil {
+		return func() {}
+	}
+	m.mu.Lock()
+	m.syncSeq++
+	id := m.syncSeq
+	m.hooks = append(m.hooks, syncHook{id: id, fn: fn})
+	m.mu.Unlock()
+	return func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		next := make([]syncHook, 0, len(m.hooks))
+		for _, h := range m.hooks {
+			if h.id != id {
+				next = append(next, h)
+			}
+		}
+		m.hooks = next
+	}
+}
+
+// FlushGen is the number of flushes started so far. A pull captures it before
+// reading the native jar and passes it to IngestFrom so a flush that landed
+// during the read discards the stale snapshot.
+func (m *Manager) FlushGen() uint64 {
 	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.flushGen
+}
+
+// flush pushes the active session's cookies, plus shared persistent cookies,
+// to every registered native store.
+func (m *Manager) flush(ctx context.Context) error {
+	m.applyMu.Lock()
+	defer m.applyMu.Unlock()
+
+	m.mu.Lock()
+	m.flushing++
+	m.flushGen++
 	onSync := m.onSync
+	hooks := append([]syncHook(nil), m.hooks...)
 	sid := m.sessionID
-	m.mu.RUnlock()
-	if onSync == nil {
+	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		m.flushing--
+		m.mu.Unlock()
+	}()
+
+	if onSync == nil && len(hooks) == 0 {
 		return nil
 	}
 	cookies, err := m.store.SyncSet(ctx, sid)
 	if err != nil {
 		return fmt.Errorf("cookie: flush: %w", err)
 	}
-	return onSync(cookies)
+	var errs []error
+	if onSync != nil {
+		if err := onSync(cookies); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	for _, h := range hooks {
+		if h.fn == nil {
+			continue
+		}
+		if err := h.fn(cookies); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }

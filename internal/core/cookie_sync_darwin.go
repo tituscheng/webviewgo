@@ -113,19 +113,75 @@ static void clearAllCookies(void *webViewPtr) {
         [snapshot release];
     });
 }
+
+static char *copyCookiesJSON(void *webViewPtr) {
+    __block char *out = NULL;
+    runOnMain(^{
+        WKWebView *wv = (WKWebView *)webViewPtr;
+        if (!wv) return;
+        WKHTTPCookieStore *store = wv.configuration.websiteDataStore.httpCookieStore;
+        __block NSArray<NSHTTPCookie *> *snapshot = nil;
+        dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+        [store getAllCookies:^(NSArray<NSHTTPCookie *> *cookies) {
+            snapshot = [cookies copy];
+            dispatch_semaphore_signal(sem);
+        }];
+        waitForCookieStore(sem);
+        dispatch_release(sem);
+
+        NSMutableArray *arr = [NSMutableArray array];
+        for (NSHTTPCookie *c in snapshot) {
+            NSString *dom = c.properties[NSHTTPCookieDomain] ?: c.domain ?: @"";
+            BOOL hostOnly = ![dom hasPrefix:@"."];
+            NSString *canon = [dom hasPrefix:@"."] ? [dom substringFromIndex:1] : dom;
+            NSString *ss = c.properties[NSHTTPCookieSameSitePolicy];
+            int same = 0;
+            if ([ss isEqualToString:@"Lax"]) same = 1;
+            else if ([ss isEqualToString:@"Strict"]) same = 2;
+            else if ([ss isEqualToString:@"None"]) same = 3;
+            double exp = 0;
+            if (c.expiresDate) exp = [c.expiresDate timeIntervalSince1970];
+            [arr addObject:@{
+                @"name": c.name ?: @"",
+                @"value": c.value ?: @"",
+                @"domain": canon ?: @"",
+                @"path": c.path ?: @"/",
+                @"expires": @(exp),
+                @"secure": @(c.isSecure),
+                @"httpOnly": @(c.isHTTPOnly),
+                @"hostOnly": @(hostOnly),
+                @"sameSite": @(same),
+            }];
+        }
+        NSData *data = [NSJSONSerialization dataWithJSONObject:arr options:0 error:nil];
+        NSString *text = @"[]";
+        if (data) {
+            NSString *parsed = [[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] autorelease];
+            if (parsed) text = parsed;
+        }
+        // Copy before the block returns. The poll calls this from a background
+        // goroutine via dispatch_sync, and the main-thread pool can drain the
+        // autoreleased NSString as soon as the block ends.
+        const char *utf = [text UTF8String];
+        if (utf) out = strdup(utf);
+        [snapshot release];
+    });
+    if (!out) return strdup("[]");
+    return out;
+}
 */
 import "C"
 import (
+	"fmt"
 	"unsafe"
 
 	"github.com/tituscheng/webviewgo/internal/types"
 )
 
 func (w *darwinWebView) SyncCookiesToNative(cookies []types.Cookie) error {
-	if len(cookies) == 0 {
-		C.clearAllCookies(w.webView)
-		return nil
-	}
+	// Replace the native jar with this set. setCookie alone leaves deleted
+	// rows in WKHTTPCookieStore, and the next pull writes them back.
+	C.clearAllCookies(w.webView)
 	for _, c := range cookies {
 		name := C.CString(c.Name)
 		value := C.CString(c.Value)
@@ -142,4 +198,21 @@ func (w *darwinWebView) SyncCookiesToNative(cookies []types.Cookie) error {
 		C.free(unsafe.Pointer(path))
 	}
 	return nil
+}
+
+// PullCookies reads the cookies currently stored by WKHTTPCookieStore.
+func (w *darwinWebView) PullCookies() ([]types.Cookie, error) {
+	if w.webView == nil {
+		return []types.Cookie{}, nil
+	}
+	cstr := C.copyCookiesJSON(w.webView)
+	if cstr == nil {
+		return []types.Cookie{}, nil
+	}
+	defer C.free(unsafe.Pointer(cstr))
+	cookies, err := decodeNativeCookies(C.GoString(cstr))
+	if err != nil {
+		return nil, fmt.Errorf("webview: pull cookies: %w", err)
+	}
+	return cookies, nil
 }

@@ -32,6 +32,9 @@ type Platform interface {
 	Forward()
 
 	Eval(script string) error
+	// Init installs script at document start for every navigation, including
+	// subframes, and evaluates it once in the current document.
+	Init(script string) error
 	Bind(name string, fn func(args []any) (any, error)) error
 
 	// BindRaw is the high-performance path. See pkg/webview.WebView.BindRaw for docs.
@@ -102,8 +105,7 @@ func bindResponseScript(cb string, args json.RawMessage,
 	normalFn func([]any) (any, error)) string {
 
 	reject := func(err error) string {
-		es, _ := json.Marshal(err.Error())
-		return fmt.Sprintf("window['%s'].reject(new Error(%s)); delete window['%s'];", cb, es, cb)
+		return bindRejectScript(cb, err.Error())
 	}
 
 	if rawFn != nil {
@@ -115,9 +117,9 @@ func bindResponseScript(cb string, args json.RawMessage,
 			return reject(err)
 		}
 		if len(res) == 0 {
-			return fmt.Sprintf("window['%s'].resolve(undefined); delete window['%s'];", cb, cb)
+			return settleScript(cb, true, "undefined")
 		}
-		return fmt.Sprintf("window['%s'].resolve(%s); delete window['%s'];", cb, res, cb)
+		return settleScript(cb, true, string(res))
 	}
 
 	var a []any
@@ -134,7 +136,7 @@ func bindResponseScript(cb string, args json.RawMessage,
 	if err != nil {
 		return reject(err)
 	}
-	return fmt.Sprintf("window['%s'].resolve(%s); delete window['%s'];", cb, rs, cb)
+	return settleScript(cb, true, string(rs))
 }
 
 // responsePump batches resolve/reject scripts into fewer main-thread script

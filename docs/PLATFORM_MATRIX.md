@@ -97,6 +97,24 @@ Feature-by-platform capability matrix. This is the source of truth for what work
 | Menu bar | ❌ | ❌ | ❌ | ➖ |
 | System tray | ❌ | ❌ | ❌ | ➖ |
 
+## Profile and Runtime
+
+| Feature | macOS | Linux | Windows | Headless |
+|---------|:-----:|:-----:|:-------:|:--------:|
+| `OpenSession` / cookie jar | ✅ | ✅ | ✅ | ✅ |
+| `Login` / native cookie ingest | ✅ | ⚠️ (jar only) | ⚠️ (jar only) | ✅ (jar only) |
+| Virtual host (`*.localhost`) | ✅ | ✅ | ✅ | ✅ |
+| Event bus (`Publish` / `On`) | ✅ | ✅ | ✅ | ✅ |
+| Navigation policy on `Navigate` | ✅ | ✅ | ✅ | ✅ |
+| In-page navigation policy | ✅ | ❌ | ❌ | ➖ |
+| Download callback | ✅ | ⚠️ (`Navigate` only) | ⚠️ (`Navigate` only) | ✅ (`Navigate` only) |
+| Single instance / deep link forward | ✅ | ✅ | ✅ | ✅ |
+| `CapturePNG` / `PrintPDF` | ✅ | ❌ | ❌ | ❌ |
+| Theme CSS variables | ✅ | ⚠️ (light default) | ⚠️ (light default) | ⚠️ (light default) |
+| Restore window bounds | ✅ | ⚠️ (size only) | ⚠️ (size only) | ✅ |
+| Headless `Call` | ➖ | ➖ | ➖ | ✅ |
+| `App.NewWindow` shared cookies | ✅ | ✅ | ❌ (one window per process) | ✅ |
+
 ## Developer Experience
 
 | Feature | macOS | Linux | Windows | Headless |

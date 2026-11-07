@@ -95,6 +95,20 @@ Comprehensive inventory of all known gaps, stubs, TODOs, and technical debt in t
 
 ---
 
+## Profile, Policy, and Runtime
+
+| # | Severity | Description | File(s) | Status | Notes |
+|---|----------|-------------|---------|--------|-------|
+| F01 | 🟠 | Session can outlive the window and complete a sign-in | `pkg/webview/session.go` | ✅ Fixed | `Login` runs the event loop on the caller. Ingest applies a snapshot and skips a pull that overlaps a flush. Borrowed `Session.Close` does not close the shared database |
+| F02 | 🟠 | Virtual host for a secure page origin | `pkg/webview/vhost.go` | ✅ Fixed | Host is parsed; only `localhost`, `127.0.0.1`, or DNS labels ending in `.localhost` |
+| F03 | 🟠 | Page/Go event bus | `pkg/webview/events.go`, `internal/core/bridge_script.go` | ✅ Fixed | Payloads must be valid JSON. `On` removes the registration, not the first closure with the same code pointer. Listeners run off the UI thread |
+| F04 | 🟠 | Navigation policy | `pkg/webview/runtime.go` | ✅ Fixed | Programmatic `Navigate` is classified once. The macOS delegate runs the policy off the UI thread |
+| F05 | 🟠 | Single instance and deep link | `pkg/webview/instance.go` | ✅ Fixed | Lock file is published with a token. Forwards require an ack. Deep links are delivered on the UI loop while it is running |
+| F06 | 🟠 | Capture and PDF | `internal/core/webview_darwin.go` | ✅ Fixed | macOS. Other backends return `ErrCaptureUnavailable` |
+| F07 | 🟡 | Headless binding calls and scripted dialogs | `internal/core/webview_headless_impl.go` | ✅ Fixed | `Call` and `Options.Dialogs` |
+| F08 | 🟡 | Shared app windows and profile SQLite | `pkg/webview/app.go`, `internal/profile/db.go` | ✅ Fixed | Sync callbacks are reference-counted. Windows still allows one native window per process |
+| F09 | 🟡 | Window geometry restore and theme CSS | `internal/state`, `pkg/webview/theme.go` | ✅ Fixed | Geometry is saved with a live context before cancel. `RefreshTheme` replaces the document-start script |
+
 ## Recently Fixed
 
 | # | Description | File(s) | Fixed In | PR/Commit |

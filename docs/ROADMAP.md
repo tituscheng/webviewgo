@@ -93,10 +93,25 @@ This roadmap prioritizes gaps by impact and effort. Each phase builds on the pre
 
 ---
 
+## Phase 7: Session, Policy, and Page Runtime (Done)
+
+**Goal:** Make the profile, the bridge, and the document origin usable without a second app framework.
+
+| # | Task | Status |
+|---|------|--------|
+| 7.1 | `OpenSession` / `Login` with native-to-SQLite cookie ingest | ✅ Done |
+| 7.2 | Loopback virtual host (`*.localhost`) for a secure context | ✅ Done |
+| 7.3 | Closure-held bridge callbacks and `Bus` publish/subscribe | ✅ Done |
+| 7.4 | Navigation policy, external open, and download callback | ✅ Done |
+| 7.5 | Single-instance lock and deep-link forwarding | ✅ Done |
+| 7.6 | macOS snapshot PNG, PDF, theme tokens, window restore | ✅ Done |
+| 7.7 | Headless `Call`, scripted dialogs, `App.NewWindow` | ✅ Done |
+| 7.8 | `Profile.OpenDB` and slog timing for navigate, bind, and schemes | ✅ Done |
+
+In-page policy enforcement and native cookie pull are macOS-only. Linux and Windows apply the policy to `Navigate`. Capture and PDF are macOS-only. `Login` runs the platform loop on the calling goroutine. Windows hosts one native window per process. The instance lock carries a token and requires an ack before a second process exits. The OS must still be told about a custom URL scheme in the app bundle; the library forwards the URL between processes.
+
 ## Current Phase
 
-> **All planned phases completed.**
+> **Phase 7 is in the tree.**
 >
-> The library is now production-ready on macOS, functional on Linux and Windows, with comprehensive documentation and tracking. Remaining backlog items (proxy, menus, tray, drag & drop) are tracked in `docs/GAPS.md` and can be picked up as needed.
-
-We are currently in **Phase 1**. The priority is fixing the Linux JS bridge and thread-safety issues because they are low-effort, high-impact fixes that unblock a major platform.
+> Proxy, menus, tray, and drag-and-drop remain open in `docs/GAPS.md`.

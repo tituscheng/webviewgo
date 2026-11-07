@@ -54,6 +54,9 @@ struct IUnknown {
 // WebView2 (like all WebView2 calls) must be used on the thread that created
 // the message loop; bind callbacks complete on a background goroutine.
 #define WV_WM_EVAL (WM_APP + 1)
+#define WV_WM_CALL (WM_APP + 2)
+
+extern void goRunOnMainCallback(uintptr_t token);
 
 static HRESULT STDMETHODCALLTYPE wv2_navigate(ICoreWebView2 *wv, LPCWSTR url) {
     typedef HRESULT (STDMETHODCALLTYPE *Fn)(ICoreWebView2 *, LPCWSTR);
@@ -286,6 +289,9 @@ static HRESULT STDMETHODCALLTYPE envHandler_Invoke(IUnknown *self, HRESULT error
 
 static LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
+    case WV_WM_CALL:
+        goRunOnMainCallback((uintptr_t)lParam);
+        return 0;
     case WV_WM_EVAL: {
         // Runs on the UI thread; lParam is a heap-allocated UTF-16 script that
         // we own and must free.
@@ -463,6 +469,12 @@ void wvEval(const char *script) {
         wv2_execute_script(g_webview, wscript);
         free(wscript);
     }
+}
+
+// wvPostMain queues fn identified by token onto the UI thread.
+void wvPostMain(uintptr_t token) {
+    if (!g_hwnd) return;
+    PostMessageW(g_hwnd, WV_WM_CALL, 0, (LPARAM)token);
 }
 
 // wvEvalAsync marshals JS evaluation onto the UI thread. Safe to call from any

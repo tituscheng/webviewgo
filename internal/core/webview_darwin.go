@@ -102,6 +102,11 @@ static void *createWindow(int width, int height, int styleMask, const char *titl
 
 #include "protocol_darwin_delegate.h"
 
+// Defined in webview_quiet_darwin.m. Kept out of this preamble so cgo does not
+// emit the class twice.
+@interface WebViewGoWKWebView : WKWebView
+@end
+
 static void registerURLScheme(WKWebViewConfiguration *config, const char *scheme, uintptr_t handle) {
     SchemeHandlerDelegate *delegate = [[SchemeHandlerDelegate alloc] init];
     delegate.handle = handle;
@@ -131,7 +136,7 @@ static void *createWebView(void *windowPtr, uintptr_t handle, int enableDevTools
     [controller addScriptMessageHandler:delegate name:@"goBridge"];
 
     NSRect bounds = [[window contentView] bounds];
-    WKWebView *webView = [[WKWebView alloc] initWithFrame:bounds configuration:config];
+    WKWebView *webView = [[WebViewGoWKWebView alloc] initWithFrame:bounds configuration:config];
     webView.navigationDelegate = delegate;
     webView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     [[window contentView] addSubview:webView];
@@ -186,6 +191,40 @@ static void addUserScript(void *webViewPtr, const char *source) {
                                               forMainFrameOnly:NO];
     [webView.configuration.userContentController addUserScript:script];
     [script release];
+}
+
+static void clearUserScripts(void *webViewPtr) {
+    WKWebView *webView = (WKWebView *)webViewPtr;
+    if (!webView) return;
+    [webView.configuration.userContentController removeAllUserScripts];
+}
+
+// finishNavigationDecision invokes a copied WKNavigationActionPolicy block on
+// the main queue. The delegate returns before this runs so the policy can
+// touch the webview without deadlocking the UI thread.
+static void finishNavigationDecision(void *handler, int cancel) {
+    if (!handler) return;
+    void (^decisionHandler)(WKNavigationActionPolicy) = (void (^)(WKNavigationActionPolicy))handler;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (cancel) {
+            decisionHandler(WKNavigationActionPolicyCancel);
+        } else {
+            decisionHandler(WKNavigationActionPolicyAllow);
+        }
+        Block_release(decisionHandler);
+    });
+}
+
+extern void goRunOnMainCallback(uintptr_t token);
+
+static int wvIsMainThread(void) {
+    return [NSThread isMainThread] ? 1 : 0;
+}
+
+static void wvAsyncMain(uintptr_t token) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        goRunOnMainCallback(token);
+    });
 }
 
 static void windowSetTitle(void *windowPtr, const char *title) {
@@ -292,6 +331,185 @@ static void showNotification(const char *title, const char *body) {
     RESTORE_DEPRECATED_DECLARATIONS
 }
 
+// Local copies of the cookie-sync run-loop helpers. cgo compiles each file's
+// preamble separately, so the static functions in cookie_sync_darwin.go are
+// not visible here.
+static void waitForUI(dispatch_semaphore_t sem) {
+    if ([NSThread isMainThread]) {
+        while (dispatch_semaphore_wait(sem, DISPATCH_TIME_NOW) != 0) {
+            [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
+                                     beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+        }
+    } else {
+        dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
+    }
+}
+
+static void runOnMain(void (^block)(void)) {
+    if ([NSThread isMainThread]) {
+        block();
+    } else {
+        dispatch_sync(dispatch_get_main_queue(), block);
+    }
+}
+
+static void windowSetFrame(void *windowPtr, int x, int y, int width, int height) {
+    runOnMain(^{
+        if (!windowPtr) return;
+        [(NSWindow *)windowPtr setFrame:NSMakeRect(x, y, width, height) display:YES];
+    });
+}
+
+static void windowGetFrame(void *windowPtr, int *x, int *y, int *width, int *height) {
+    __block int bx = 0, by = 0, bw = 0, bh = 0;
+    runOnMain(^{
+        if (!windowPtr) return;
+        NSRect frame = [(NSWindow *)windowPtr frame];
+        bx = (int)frame.origin.x;
+        by = (int)frame.origin.y;
+        bw = (int)frame.size.width;
+        bh = (int)frame.size.height;
+    });
+    if (x) *x = bx;
+    if (y) *y = by;
+    if (width) *width = bw;
+    if (height) *height = bh;
+}
+
+static int windowIsFullscreen(void *windowPtr) {
+    __block int full = 0;
+    runOnMain(^{
+        if (!windowPtr) return;
+        full = [(NSWindow *)windowPtr styleMask] & NSWindowStyleMaskFullScreen ? 1 : 0;
+    });
+    return full;
+}
+
+static void webViewSetZoom(void *webViewPtr, double zoom) {
+    if (@available(macOS 11.0, *)) {
+        runOnMain(^{
+            if (!webViewPtr) return;
+            ((WKWebView *)webViewPtr).pageZoom = zoom;
+        });
+    }
+}
+
+static double webViewGetZoom(void *webViewPtr) {
+    __block double zoom = 1;
+    if (@available(macOS 11.0, *)) {
+        runOnMain(^{
+            if (!webViewPtr) return;
+            zoom = ((WKWebView *)webViewPtr).pageZoom;
+        });
+    }
+    return zoom;
+}
+
+static int appearanceDark(void) {
+    __block int dark = 0;
+    runOnMain(^{
+        if (!NSApp) return;
+        NSAppearanceName match = [NSApp.effectiveAppearance bestMatchFromAppearancesWithNames:@[
+            NSAppearanceNameAqua, NSAppearanceNameDarkAqua]];
+        dark = [match isEqualToString:NSAppearanceNameDarkAqua] ? 1 : 0;
+    });
+    return dark;
+}
+
+static int reducedMotion(void) {
+    __block int reduce = 0;
+    runOnMain(^{
+        reduce = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion ? 1 : 0;
+    });
+    return reduce;
+}
+
+static char *accentHex(void) {
+    __block char *out = NULL;
+    runOnMain(^{
+        NSColor *c = [[NSColor controlAccentColor] colorUsingColorSpace:[NSColorSpace sRGBColorSpace]];
+        if (!c) return;
+        int r = (int)(c.redComponent * 255.0);
+        int g = (int)(c.greenComponent * 255.0);
+        int b = (int)(c.blueComponent * 255.0);
+        out = strdup([[NSString stringWithFormat:@"#%02x%02x%02x", r, g, b] UTF8String]);
+    });
+    return out;
+}
+
+static char *localeIdentifier(void) {
+    __block char *out = NULL;
+    runOnMain(^{
+        NSString *ident = [[NSLocale currentLocale] localeIdentifier];
+        if (ident) out = strdup([ident UTF8String]);
+    });
+    return out;
+}
+
+static void *copyBytes(NSData *data, int *outLen) {
+    if (!data || data.length == 0 || data.length > 64 * 1024 * 1024) {
+        if (outLen) *outLen = 0;
+        return NULL;
+    }
+    void *buf = malloc(data.length);
+    if (!buf) {
+        if (outLen) *outLen = 0;
+        return NULL;
+    }
+    memcpy(buf, data.bytes, data.length);
+    if (outLen) *outLen = (int)data.length;
+    return buf;
+}
+
+static void *copyWebViewPNG(void *webViewPtr, int *outLen) {
+    __block NSData *png = nil;
+    runOnMain(^{
+        WKWebView *wv = (WKWebView *)webViewPtr;
+        if (!wv) return;
+        dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+        WKSnapshotConfiguration *cfg = [[WKSnapshotConfiguration alloc] init];
+        [wv takeSnapshotWithConfiguration:cfg completionHandler:^(NSImage *image, NSError *error) {
+            if (image) {
+                NSData *tiff = [image TIFFRepresentation];
+                NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithData:tiff];
+                if (rep) {
+                    png = [[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}] retain];
+                    [rep release];
+                }
+            }
+            dispatch_semaphore_signal(sem);
+        }];
+        waitForUI(sem);
+        dispatch_release(sem);
+        [cfg release];
+    });
+    void *buf = copyBytes(png, outLen);
+    [png release];
+    return buf;
+}
+
+static void *copyWebViewPDF(void *webViewPtr, int *outLen) {
+    __block NSData *pdf = nil;
+    if (@available(macOS 11.0, *)) {
+        runOnMain(^{
+            WKWebView *wv = (WKWebView *)webViewPtr;
+            if (!wv) return;
+            dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+            WKPDFConfiguration *cfg = [[WKPDFConfiguration alloc] init];
+            [wv createPDFWithConfiguration:cfg completionHandler:^(NSData *data, NSError *error) {
+                if (data) pdf = [data retain];
+                dispatch_semaphore_signal(sem);
+            }];
+            waitForUI(sem);
+            dispatch_release(sem);
+            [cfg release];
+        });
+    }
+    void *buf = copyBytes(pdf, outLen);
+    [pdf release];
+    return buf;
+}
+
 */
 import "C"
 import (
@@ -309,20 +527,26 @@ import (
 
 // darwinWebView is the macOS WKWebView backend.
 type darwinWebView struct {
-	handle      uintptr
-	window      unsafe.Pointer
-	webView     unsafe.Pointer
-	logger      *slog.Logger
-	bindings    map[string]func([]any) (any, error)
-	rawBindings map[string]func(json.RawMessage) (json.RawMessage, error)
-	schemes     map[string]types.SchemeHandler
-	mu          sync.RWMutex
-	done        chan struct{}
-	ctx         context.Context
-	cancel      context.CancelFunc
-	terminated  bool
-	pending     sync.WaitGroup // for scheme tasks
-	pump        *responsePump  // batches Bind/BindRaw responses onto the main thread
+	handle       uintptr
+	window       unsafe.Pointer
+	webView      unsafe.Pointer
+	logger       *slog.Logger
+	bindings     map[string]func([]any) (any, error)
+	rawBindings  map[string]func(json.RawMessage) (json.RawMessage, error)
+	schemes      map[string]types.SchemeHandler
+	mu           sync.RWMutex
+	done         chan struct{}
+	ctx          context.Context
+	cancel       context.CancelFunc
+	terminated   bool
+	pending      sync.WaitGroup // for scheme tasks
+	pump         *responsePump  // batches Bind/BindRaw responses onto the main thread
+	bootstrapped bool
+	onEvent      func(string, json.RawMessage)
+	policy       func(string) types.Decision
+	onDownload   func(types.Download) error
+	userScripts  []string
+	scriptMu     sync.Mutex
 }
 
 // init pins the main goroutine to the main OS thread. On macOS, AppKit
@@ -411,9 +635,30 @@ func newNative(opts types.Options) (Platform, error) {
 }
 
 func (w *darwinWebView) Run() error {
+	noteMainLoop(true)
+	defer noteMainLoop(false)
 	defer close(w.done)
 	C.runApp()
 	return nil
+}
+
+// RunOnMain runs fn on the main queue while the AppKit loop is running.
+// Before Run, and from the main thread, fn runs on the caller so unit tests
+// that have no run loop still observe the callback.
+func RunOnMain(fn func()) {
+	if fn == nil {
+		return
+	}
+	if !mainLoopRunning.Load() || C.wvIsMainThread() != 0 {
+		fn()
+		return
+	}
+	C.wvAsyncMain(C.uintptr_t(parkMain(fn)))
+}
+
+//export goRunOnMainCallback
+func goRunOnMainCallback(token C.uintptr_t) {
+	callMainToken(uintptr(token))
 }
 
 func (w *darwinWebView) Terminate() {
@@ -535,6 +780,56 @@ func (w *darwinWebView) Eval(script string) error {
 	return nil
 }
 
+// Init installs script at document start on every navigation, including
+// subframes, and evaluates it once for the current document.
+func (w *darwinWebView) Init(script string) error {
+	w.mu.Lock()
+	w.userScripts = append(w.userScripts, script)
+	w.mu.Unlock()
+	w.scriptMu.Lock()
+	cs := C.CString(script)
+	C.addUserScript(w.webView, cs)
+	C.free(unsafe.Pointer(cs))
+	w.scriptMu.Unlock()
+	return w.Eval(script)
+}
+
+// ReplaceDocumentScript swaps one document-start script and reinstalls the
+// full set. Removing only the theme script is not available, so every script
+// this webview installed is added again.
+func (w *darwinWebView) ReplaceDocumentScript(prev, next string) error {
+	if prev == next {
+		return nil
+	}
+	w.mu.Lock()
+	replaced := false
+	for i, s := range w.userScripts {
+		if s == prev {
+			w.userScripts[i] = next
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		w.userScripts = append(w.userScripts, next)
+	}
+	scripts := append([]string(nil), w.userScripts...)
+	w.mu.Unlock()
+	w.reinstallUserScripts(scripts)
+	return nil
+}
+
+func (w *darwinWebView) reinstallUserScripts(scripts []string) {
+	w.scriptMu.Lock()
+	defer w.scriptMu.Unlock()
+	C.clearUserScripts(w.webView)
+	for _, script := range scripts {
+		cs := C.CString(script)
+		C.addUserScript(w.webView, cs)
+		C.free(unsafe.Pointer(cs))
+	}
+}
+
 func (w *darwinWebView) Bind(name string, fn func(args []any) (any, error)) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -564,23 +859,42 @@ func (w *darwinWebView) BindRaw(name string, fn func(json.RawMessage) (json.RawM
 // user script (so it survives navigation) and evaluates it once for the current
 // document. The caller must hold w.mu.
 func (w *darwinWebView) installBindingLocked(name string) {
-	script := fmt.Sprintf(`
-	window.%s = function(...args) {
-		return new Promise((resolve, reject) => {
-			const id = '__go_' + Math.random().toString(36).slice(2);
-			window[id] = { resolve, reject };
-			window.webkit.messageHandlers.goBridge.postMessage({
-				bind: %q,
-				args: args,
-				cb: id
-			});
-		});
-	};
-`, name, name)
+	bootstrap, binding := prepareBindingScripts(&w.bootstrapped, name, WebKitBridgePost)
+	if bootstrap != "" {
+		w.addAndEvalLocked(bootstrap)
+	}
+	w.addAndEvalLocked(binding)
+}
+
+func (w *darwinWebView) addAndEvalLocked(script string) {
+	w.userScripts = append(w.userScripts, script)
+	w.scriptMu.Lock()
 	cs := C.CString(script)
 	C.addUserScript(w.webView, cs)
 	C.free(unsafe.Pointer(cs))
+	w.scriptMu.Unlock()
 	_ = w.Eval(script)
+}
+
+// SetEventHandler receives events posted by page script.
+func (w *darwinWebView) SetEventHandler(fn func(string, json.RawMessage)) {
+	w.mu.Lock()
+	w.onEvent = fn
+	w.mu.Unlock()
+}
+
+// SetPolicy installs the navigation classifier used by the WKNavigationDelegate.
+func (w *darwinWebView) SetPolicy(fn func(string) types.Decision) {
+	w.mu.Lock()
+	w.policy = fn
+	w.mu.Unlock()
+}
+
+// SetDownloadHandler receives downloads reported by the navigation delegate.
+func (w *darwinWebView) SetDownloadHandler(fn func(types.Download) error) {
+	w.mu.Lock()
+	w.onDownload = fn
+	w.mu.Unlock()
 }
 
 // evalAsync runs script on the main thread; safe to call from a goroutine.
@@ -625,6 +939,150 @@ func (w *darwinWebView) Notify(title, body string) error {
 	return nil
 }
 
+func (w *darwinWebView) SetFrame(x, y, width, height int) {
+	C.windowSetFrame(w.window, C.int(x), C.int(y), C.int(width), C.int(height))
+}
+
+func (w *darwinWebView) SetZoom(z float64) {
+	C.webViewSetZoom(w.webView, C.double(z))
+}
+
+func (w *darwinWebView) WindowState() (types.WindowState, bool) {
+	if w.window == nil {
+		return types.WindowState{}, false
+	}
+	var x, y, width, height C.int
+	C.windowGetFrame(w.window, &x, &y, &width, &height)
+	return types.WindowState{
+		X:          int(x),
+		Y:          int(y),
+		Width:      int(width),
+		Height:     int(height),
+		Fullscreen: C.windowIsFullscreen(w.window) != 0,
+		Zoom:       float64(C.webViewGetZoom(w.webView)),
+	}, true
+}
+
+func (w *darwinWebView) Theme() types.Theme {
+	theme := types.Theme{Appearance: types.AppearanceLight}
+	if C.appearanceDark() != 0 {
+		theme.Appearance = types.AppearanceDark
+	}
+	theme.ReducedMotion = C.reducedMotion() != 0
+	if accent := C.accentHex(); accent != nil {
+		theme.Accent = C.GoString(accent)
+		C.free(unsafe.Pointer(accent))
+	}
+	if loc := C.localeIdentifier(); loc != nil {
+		theme.Locale = C.GoString(loc)
+		C.free(unsafe.Pointer(loc))
+	}
+	return theme
+}
+
+func (w *darwinWebView) CapturePNG(ctx context.Context) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if w.webView == nil {
+		return nil, fmt.Errorf("webview: capture png: webview is not open")
+	}
+	var n C.int
+	ptr := C.copyWebViewPNG(w.webView, &n)
+	if ptr == nil || n <= 0 {
+		return nil, fmt.Errorf("webview: capture png failed")
+	}
+	defer C.free(ptr)
+	return C.GoBytes(unsafe.Pointer(ptr), n), nil
+}
+
+func (w *darwinWebView) PrintPDF(ctx context.Context) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if w.webView == nil {
+		return nil, fmt.Errorf("webview: print pdf: webview is not open")
+	}
+	var n C.int
+	ptr := C.copyWebViewPDF(w.webView, &n)
+	if ptr == nil || n <= 0 {
+		return nil, fmt.Errorf("webview: print pdf failed")
+	}
+	defer C.free(ptr)
+	return C.GoBytes(unsafe.Pointer(ptr), n), nil
+}
+
+//export goWebViewDecideNavigation
+func goWebViewDecideNavigation(handle C.uintptr_t, url *C.char, handler C.uintptr_t) {
+	raw := ""
+	if url != nil {
+		raw = C.GoString(url)
+	}
+	go func() {
+		cancel := C.int(0)
+		defer func() {
+			if recover() != nil {
+				cancel = 1
+			}
+			C.finishNavigationDecision(unsafe.Pointer(uintptr(handler)), cancel)
+		}()
+		wv, ok := getPlatform(uintptr(handle))
+		if !ok || raw == "" {
+			return
+		}
+		dw := wv.(*darwinWebView)
+		dw.mu.RLock()
+		policy := dw.policy
+		download := dw.onDownload
+		dw.mu.RUnlock()
+		if policy == nil {
+			return
+		}
+		switch policy(raw) {
+		case types.DecisionAllow:
+		case types.DecisionOpenExternal:
+			go func() {
+				if err := OpenExternal(raw); err != nil {
+					dw.logger.Warn("open external failed", "err", err)
+				}
+			}()
+			cancel = 1
+		case types.DecisionDownload:
+			if download != nil {
+				go func() {
+					if err := download(types.Download{URL: raw}); err != nil {
+						dw.logger.Warn("download handler failed", "err", err)
+					}
+				}()
+			}
+			cancel = 1
+		default:
+			cancel = 1
+		}
+	}()
+}
+
+//export goWebViewDownload
+func goWebViewDownload(handle C.uintptr_t, url, mime, name *C.char) {
+	wv, ok := getPlatform(uintptr(handle))
+	if !ok {
+		return
+	}
+	dw := wv.(*darwinWebView)
+	dw.mu.RLock()
+	download := dw.onDownload
+	dw.mu.RUnlock()
+	if download == nil {
+		return
+	}
+	d := types.Download{
+		URL:           C.GoString(url),
+		MIME:          C.GoString(mime),
+		SuggestedName: C.GoString(name),
+	}
+	go func() { _ = download(d) }()
+}
+
 //export goWebViewMessageReceived
 func goWebViewMessageReceived(handle C.uintptr_t, name *C.char, body *C.char) {
 	wv, ok := getPlatform(uintptr(handle))
@@ -636,12 +1094,17 @@ func goWebViewMessageReceived(handle C.uintptr_t, name *C.char, body *C.char) {
 	b := C.GoString(body)
 
 	if n == "goBridge" {
-		parseBridgeMessage(newPlatformBridgeHost(
+		dw.mu.RLock()
+		ev := dw.onEvent
+		dw.mu.RUnlock()
+		host := newPlatformBridgeHost(
 			dw.lookupBinding,
 			dw.isTerminated,
 			dw.pump.enqueue,
 			dw.logger,
-		), b)
+		)
+		host.event = ev
+		parseBridgeMessage(host, b)
 	}
 }
 

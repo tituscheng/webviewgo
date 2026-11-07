@@ -72,6 +72,9 @@ func TestWebView_HeadlessLifecycle(t *testing.T) {
 	if err := wv.Eval("1+1"); err != nil {
 		t.Fatalf("Eval: %v", err)
 	}
+	if err := wv.Init("2+2"); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
 
 	if err := wv.Destroy(); err != nil {
 		t.Fatalf("Destroy: %v", err)

@@ -33,7 +33,7 @@ func TestIsValidBridgeCallbackID(t *testing.T) {
 
 func TestBindRejectScript(t *testing.T) {
 	got := bindRejectScript("__go_abc", "boom")
-	if !strings.Contains(got, "window['__go_abc'].reject(new Error(\"boom\"))") {
+	if !strings.Contains(got, `settle("__go_abc",false,new Error("boom"))`) {
 		t.Fatalf("unexpected reject script: %q", got)
 	}
 }
@@ -115,6 +115,30 @@ func TestBindResponseScript_InvalidArgsReject(t *testing.T) {
 		func([]any) (any, error) { return 1, nil })
 	if !strings.Contains(got, "invalid binding args") {
 		t.Fatalf("expected args reject, got %q", got)
+	}
+}
+
+func TestParseBridgeMessage_Event(t *testing.T) {
+	got := make(chan struct{ name, payload string }, 1)
+	host := newPlatformBridgeHost(
+		func(string) bridgeBindings { return bridgeBindings{} },
+		func() bool { return false },
+		func(string) { t.Fatal("event should not settle a promise") },
+		nil,
+	)
+	host.event = func(name string, payload json.RawMessage) {
+		got <- struct{ name, payload string }{name, string(payload)}
+	}
+	if !parseBridgeMessage(host, `{"event":"tick","payload":1}`) {
+		t.Fatal("expected parse")
+	}
+	select {
+	case ev := <-got:
+		if ev.name != "tick" || ev.payload != "1" {
+			t.Fatalf("event = %s %s", ev.name, ev.payload)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("event was not delivered")
 	}
 }
 

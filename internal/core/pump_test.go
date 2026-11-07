@@ -84,19 +84,19 @@ func TestBindResponseScript_Raw(t *testing.T) {
 		return json.RawMessage(`{"ok":true}`), nil
 	}
 	got := bindResponseScript("cb1", json.RawMessage(`[]`), raw, nil)
-	if !strings.Contains(got, `window['cb1'].resolve({"ok":true});`) {
+	if !strings.Contains(got, `settle("cb1",true,{"ok":true})`) {
 		t.Fatalf("raw resolve not inserted verbatim: %q", got)
 	}
 
 	empty := func(args json.RawMessage) (json.RawMessage, error) { return nil, nil }
 	got = bindResponseScript("cb2", nil, empty, nil)
-	if !strings.Contains(got, "resolve(undefined)") {
+	if !strings.Contains(got, "settle(\"cb2\",true,undefined)") {
 		t.Fatalf("empty raw result should resolve undefined: %q", got)
 	}
 
 	fail := func(args json.RawMessage) (json.RawMessage, error) { return nil, errors.New("boom") }
 	got = bindResponseScript("cb3", nil, fail, nil)
-	if !strings.Contains(got, `reject(new Error("boom"))`) {
+	if !strings.Contains(got, `new Error("boom")`) {
 		t.Fatalf("raw error should reject: %q", got)
 	}
 }
@@ -157,13 +157,13 @@ func TestBindResponseScript_Normal(t *testing.T) {
 		return len(args), nil
 	}
 	got := bindResponseScript("cb", json.RawMessage(`[1,2,3]`), nil, normal)
-	if !strings.Contains(got, "window['cb'].resolve(3);") {
+	if !strings.Contains(got, `settle("cb",true,3)`) {
 		t.Fatalf("normal resolve wrong: %q", got)
 	}
 
 	fail := func(args []any) (any, error) { return nil, errors.New("nope") }
 	got = bindResponseScript("cb", json.RawMessage(`[]`), nil, fail)
-	if !strings.Contains(got, `reject(new Error("nope"))`) {
+	if !strings.Contains(got, `new Error("nope")`) {
 		t.Fatalf("normal error should reject: %q", got)
 	}
 }
@@ -171,7 +171,7 @@ func TestBindResponseScript_Normal(t *testing.T) {
 func BenchmarkResponsePumpEnqueue(b *testing.B) {
 	p := newResponsePump(func(string) {})
 	defer p.shutdown()
-	script := "window['cb'].resolve(1); delete window['cb'];"
+	script := `window.__webviewgo.settle("cb",true,1);`
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {

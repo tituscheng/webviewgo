@@ -2,6 +2,7 @@ package types
 
 import (
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -38,6 +39,47 @@ type Options struct {
 	// WKWebViewConfiguration prior to WKWebView creation. Handlers registered
 	// here are also applied on Linux and headless backends at creation time.
 	Schemes map[string]SchemeHandler
+
+	// Policy classifies navigations. Nil allows every URL. macOS also applies
+	// the policy to navigations that start inside the page.
+	Policy PolicyFunc
+
+	// OnDownload runs when Policy returns DecisionDownload, and on macOS when
+	// the response MIME type cannot be shown.
+	OnDownload func(Download) error
+
+	// VirtualHost is the hostname of a loopback HTTP server that serves Handler
+	// or Root. It must be "localhost", "127.0.0.1", or a name ending in
+	// ".localhost" so the origin is a secure context. The bound URL is
+	// available from WebView.VirtualURL.
+	VirtualHost string
+
+	// Handler serves VirtualHost. It takes precedence over Root.
+	Handler http.Handler
+
+	// Root serves VirtualHost when Handler is nil.
+	Root fs.FS
+
+	// RestoreWindow loads bounds, zoom, and the DevTools flag from the profile
+	// database, and writes them again when the webview is destroyed.
+	RestoreWindow bool
+
+	// InjectTheme installs the OS appearance as CSS variables on :root.
+	InjectTheme bool
+
+	// SingleInstance allows one live process per profile directory. A second
+	// New forwards LaunchURL to the first and returns ErrAlreadyRunning.
+	SingleInstance bool
+
+	// LaunchURL is delivered to OnOpenURL in the primary process. A secondary
+	// process forwards it over the instance socket instead of opening a window.
+	LaunchURL string
+
+	// OnOpenURL receives deep links delivered to the primary instance.
+	OnOpenURL OpenURLFunc
+
+	// Dialogs answers dialogs in headless mode. Native backends ignore it.
+	Dialogs DialogHandler
 }
 
 // Cookie represents an HTTP cookie with session isolation.
@@ -80,6 +122,9 @@ type CookieManager interface {
 	SaveSession(sessionID string) error
 	LoadSession(sessionID string) error
 	AsJar() http.CookieJar
+	// Ingest stores cookies observed from the native webview. It does not
+	// push them back to the native store.
+	Ingest(cookies []Cookie) error
 	Close() error
 }
 

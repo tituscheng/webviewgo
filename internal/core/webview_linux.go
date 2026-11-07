@@ -11,6 +11,7 @@ package core
 // Go callbacks
 extern void goWebViewMessageReceived(uintptr_t handle, char *name, char *body);
 extern void goWebViewWindowWillClose(uintptr_t handle);
+extern void goRunOnMainCallback(uintptr_t token);
 
 static void onScriptMessage(WebKitUserContentManager *manager,
                             WebKitJavascriptResult *result,
@@ -176,6 +177,20 @@ static void addUserScript(WebKitWebView *webView, const char *source) {
     webkit_user_content_manager_add_script(cm, script);
     webkit_user_script_unref(script);
 }
+
+static void clearUserScripts(WebKitWebView *webView) {
+    WebKitUserContentManager *cm = webkit_web_view_get_user_content_manager(webView);
+    webkit_user_content_manager_remove_all_scripts(cm);
+}
+
+static gboolean wvMainIdle(gpointer data) {
+    goRunOnMainCallback((uintptr_t)data);
+    return G_SOURCE_REMOVE;
+}
+
+static void wvAsyncMain(uintptr_t token) {
+    g_idle_add(wvMainIdle, (gpointer)token);
+}
 */
 import "C"
 import (
@@ -193,22 +208,26 @@ import (
 
 // linuxWebView is the Linux WebKitGTK backend.
 type linuxWebView struct {
-	handle      uintptr
-	window      unsafe.Pointer
-	webView     unsafe.Pointer
-	logger      *slog.Logger
-	bindings    map[string]func([]any) (any, error)
-	rawBindings map[string]func(json.RawMessage) (json.RawMessage, error)
-	schemes     map[string]types.SchemeHandler
-	mu          sync.RWMutex
-	done        chan struct{}
-	ctx         context.Context
-	cancel      context.CancelFunc
-	terminated  bool
-	pending     sync.WaitGroup
-	pump        *responsePump // batches Bind/BindRaw responses onto the GTK main thread
-	minW, minH  int
-	maxW, maxH  int
+	handle       uintptr
+	window       unsafe.Pointer
+	webView      unsafe.Pointer
+	logger       *slog.Logger
+	bindings     map[string]func([]any) (any, error)
+	rawBindings  map[string]func(json.RawMessage) (json.RawMessage, error)
+	schemes      map[string]types.SchemeHandler
+	mu           sync.RWMutex
+	done         chan struct{}
+	ctx          context.Context
+	cancel       context.CancelFunc
+	terminated   bool
+	pending      sync.WaitGroup
+	pump         *responsePump // batches Bind/BindRaw responses onto the GTK main thread
+	minW, minH   int
+	maxW, maxH   int
+	bootstrapped bool
+	onEvent      func(string, json.RawMessage)
+	userScripts  []string
+	scriptMu     sync.Mutex
 }
 
 // init pins the main goroutine to the main OS thread. WebKitGTK/GTK requires
@@ -268,9 +287,28 @@ func newNative(opts types.Options) (Platform, error) {
 }
 
 func (w *linuxWebView) Run() error {
+	noteMainLoop(true)
+	defer noteMainLoop(false)
 	defer close(w.done)
 	C.runGtk()
 	return nil
+}
+
+// RunOnMain queues fn onto the GTK main loop while it is running.
+func RunOnMain(fn func()) {
+	if fn == nil {
+		return
+	}
+	if !mainLoopRunning.Load() {
+		fn()
+		return
+	}
+	C.wvAsyncMain(C.uintptr_t(parkMain(fn)))
+}
+
+//export goRunOnMainCallback
+func goRunOnMainCallback(token C.uintptr_t) {
+	callMainToken(uintptr(token))
 }
 
 func (w *linuxWebView) Terminate() {
@@ -394,6 +432,53 @@ func (w *linuxWebView) Eval(script string) error {
 	return nil
 }
 
+func (w *linuxWebView) Init(script string) error {
+	w.mu.Lock()
+	w.userScripts = append(w.userScripts, script)
+	w.mu.Unlock()
+	w.addUserScript(script)
+	return w.Eval(script)
+}
+
+// ReplaceDocumentScript swaps one document-start script and reinstalls the
+// full set so the next navigation does not replay a stale theme.
+func (w *linuxWebView) ReplaceDocumentScript(prev, next string) error {
+	if prev == next {
+		return nil
+	}
+	w.mu.Lock()
+	replaced := false
+	for i, s := range w.userScripts {
+		if s == prev {
+			w.userScripts[i] = next
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		w.userScripts = append(w.userScripts, next)
+	}
+	scripts := append([]string(nil), w.userScripts...)
+	w.mu.Unlock()
+	w.scriptMu.Lock()
+	defer w.scriptMu.Unlock()
+	C.clearUserScripts((*C.WebKitWebView)(w.webView))
+	for _, script := range scripts {
+		cs := C.CString(script)
+		C.addUserScript((*C.WebKitWebView)(w.webView), cs)
+		C.free(unsafe.Pointer(cs))
+	}
+	return nil
+}
+
+func (w *linuxWebView) addUserScript(script string) {
+	w.scriptMu.Lock()
+	defer w.scriptMu.Unlock()
+	cs := C.CString(script)
+	C.addUserScript((*C.WebKitWebView)(w.webView), cs)
+	C.free(unsafe.Pointer(cs))
+}
+
 func (w *linuxWebView) Bind(name string, fn func(args []any) (any, error)) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -423,23 +508,24 @@ func (w *linuxWebView) BindRaw(name string, fn func(json.RawMessage) (json.RawMe
 // user script (so it survives navigation) and evaluates it once for the current
 // document. The caller must hold w.mu.
 func (w *linuxWebView) installBindingLocked(name string) {
-	script := fmt.Sprintf(`
-	window.%s = function(...args) {
-		return new Promise((resolve, reject) => {
-			const id = '__go_' + Math.random().toString(36).slice(2);
-			window[id] = { resolve, reject };
-			window.webkit.messageHandlers.goBridge.postMessage({
-				bind: %q,
-				args: args,
-				cb: id
-			});
-		});
-	};
-`, name, name)
-	cs := C.CString(script)
-	C.addUserScript((*C.WebKitWebView)(w.webView), cs)
-	C.free(unsafe.Pointer(cs))
+	bootstrap, binding := prepareBindingScripts(&w.bootstrapped, name, WebKitBridgePost)
+	if bootstrap != "" {
+		w.addAndEvalLocked(bootstrap)
+	}
+	w.addAndEvalLocked(binding)
+}
+
+func (w *linuxWebView) addAndEvalLocked(script string) {
+	w.userScripts = append(w.userScripts, script)
+	w.addUserScript(script)
 	_ = w.Eval(script)
+}
+
+// SetEventHandler receives events posted by page script.
+func (w *linuxWebView) SetEventHandler(fn func(string, json.RawMessage)) {
+	w.mu.Lock()
+	w.onEvent = fn
+	w.mu.Unlock()
 }
 
 func (w *linuxWebView) ClipboardReadText() (string, error) {
@@ -473,12 +559,17 @@ func goWebViewMessageReceived(handle C.uintptr_t, name *C.char, body *C.char) {
 	b := C.GoString(body)
 
 	if n == "goBridge" {
-		parseBridgeMessage(newPlatformBridgeHost(
+		lw.mu.RLock()
+		ev := lw.onEvent
+		lw.mu.RUnlock()
+		host := newPlatformBridgeHost(
 			lw.lookupBinding,
 			lw.isTerminated,
 			lw.pump.enqueue,
 			lw.logger,
-		), b)
+		)
+		host.event = ev
+		parseBridgeMessage(host, b)
 	}
 }
 

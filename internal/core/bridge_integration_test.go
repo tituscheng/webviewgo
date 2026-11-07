@@ -45,7 +45,7 @@ func TestIntegration_HeadlessBindingRoundTrip(t *testing.T) {
 		n := len(hw.evals)
 		joined := strings.Join(hw.evals, "")
 		hw.mu.RUnlock()
-		if n > 0 && strings.Contains(joined, `window['__go_testcb'].resolve("ok")`) {
+		if n > 0 && strings.Contains(joined, `settle("__go_testcb",true,"ok")`) {
 			return
 		}
 		select {
@@ -77,14 +77,4 @@ func TestIntegration_HeadlessSchemeFromOptions(t *testing.T) {
 	if !ok {
 		t.Fatal("expected scheme from Options.Schemes")
 	}
-}
-
-func (w *headlessWebView) lookupBinding(name string) bridgeBindings {
-	w.mu.RLock()
-	defer w.mu.RUnlock()
-	return bridgeBindings{w.rawBindings[name], w.bindings[name]}
-}
-
-func (w *headlessWebView) isTerminated() bool {
-	return w.terminated.Load()
 }

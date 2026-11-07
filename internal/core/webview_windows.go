@@ -17,6 +17,7 @@ extern void wvLoadHTML(const char *html);
 extern void wvEval(const char *script);
 extern void wvEvalAsync(const char *script);
 extern void wvAddUserScript(const char *script);
+extern void wvPostMain(uintptr_t token);
 extern void wvReload();
 extern void wvGoBack();
 extern void wvGoForward();
@@ -65,16 +66,19 @@ var windowsInstanceActive atomic.Bool
 
 // windowsWebView is the Windows WebView2 backend.
 type windowsWebView struct {
-	handle      uintptr
-	hwnd        unsafe.Pointer
-	logger      *slog.Logger
-	bindings    map[string]func([]any) (any, error)
-	rawBindings map[string]func(json.RawMessage) (json.RawMessage, error)
-	schemes     map[string]types.SchemeHandler
-	mu          sync.RWMutex
-	done        chan struct{}
-	terminated  bool
-	pump        *responsePump // batches Bind/BindRaw responses onto the UI thread
+	handle       uintptr
+	hwnd         unsafe.Pointer
+	logger       *slog.Logger
+	bindings     map[string]func([]any) (any, error)
+	rawBindings  map[string]func(json.RawMessage) (json.RawMessage, error)
+	schemes      map[string]types.SchemeHandler
+	mu           sync.RWMutex
+	done         chan struct{}
+	terminated   bool
+	pump         *responsePump // batches Bind/BindRaw responses onto the UI thread
+	bootstrapped bool
+	onEvent      func(string, json.RawMessage)
+	userScripts  []string
 }
 
 // init pins the main goroutine to the main OS thread. Windows COM/WebView2
@@ -123,9 +127,28 @@ func newNative(opts types.Options) (Platform, error) {
 }
 
 func (w *windowsWebView) Run() error {
+	noteMainLoop(true)
+	defer noteMainLoop(false)
 	defer close(w.done)
 	C.wvRunMsgLoop()
 	return nil
+}
+
+// RunOnMain posts fn onto the window thread while the message loop is running.
+func RunOnMain(fn func()) {
+	if fn == nil {
+		return
+	}
+	if !mainLoopRunning.Load() {
+		fn()
+		return
+	}
+	C.wvPostMain(C.uintptr_t(parkMain(fn)))
+}
+
+//export goRunOnMainCallback
+func goRunOnMainCallback(token C.uintptr_t) {
+	callMainToken(uintptr(token))
 }
 
 func (w *windowsWebView) Terminate() {
@@ -227,6 +250,44 @@ func (w *windowsWebView) Eval(script string) error {
 	return nil
 }
 
+func (w *windowsWebView) Init(script string) error {
+	w.mu.Lock()
+	w.userScripts = append(w.userScripts, script)
+	w.mu.Unlock()
+	cs := C.CString(script)
+	defer C.free(unsafe.Pointer(cs))
+	C.wvAddUserScript(cs)
+	return w.Eval(script)
+}
+
+// ReplaceDocumentScript records the new script and adds it to WebView2.
+// The previous document-created script stays installed and runs first. The
+// replacement runs after it and overwrites the same style element, which is
+// what the next navigation needs. WebView2 only reports script ids
+// asynchronously, so the old script cannot be removed synchronously.
+func (w *windowsWebView) ReplaceDocumentScript(prev, next string) error {
+	if prev == next {
+		return nil
+	}
+	w.mu.Lock()
+	replaced := false
+	for i, s := range w.userScripts {
+		if s == prev {
+			w.userScripts[i] = next
+			replaced = true
+			break
+		}
+	}
+	if !replaced {
+		w.userScripts = append(w.userScripts, next)
+	}
+	w.mu.Unlock()
+	cs := C.CString(next)
+	defer C.free(unsafe.Pointer(cs))
+	C.wvAddUserScript(cs)
+	return nil
+}
+
 // evalAsync runs script on the UI thread; safe to call from a goroutine.
 func (w *windowsWebView) evalAsync(script string) {
 	if w.isTerminated() {
@@ -267,19 +328,29 @@ func (w *windowsWebView) BindRaw(name string, fn func(json.RawMessage) (json.Raw
 // document. Responses are delivered by evaluating a resolve/reject expression
 // directly, so no inbound message listener is needed. The caller must hold w.mu.
 func (w *windowsWebView) installBindingLocked(name string) {
-	script := fmt.Sprintf(`
-window.%s = function(...args) {
-	return new Promise((resolve, reject) => {
-		const id = '__go_' + Math.random().toString(36).slice(2);
-		window[id] = { resolve, reject };
-		window.chrome.webview.postMessage({bind: %q, args: args, cb: id});
-	});
-};
-`, name, name)
+	bootstrap, binding := prepareBindingScripts(&w.bootstrapped, name, WindowsBridgePost)
+	if bootstrap != "" {
+		w.addAndEvalLocked(bootstrap)
+	}
+	w.addAndEvalLocked(binding)
+}
+
+func (w *windowsWebView) addAndEvalLocked(script string) {
+	w.userScripts = append(w.userScripts, script)
 	cs := C.CString(script)
 	C.wvAddUserScript(cs)
 	C.free(unsafe.Pointer(cs))
 	_ = w.Eval(script)
+}
+
+// BridgePostExpr is the JS function the Windows bridge posts through.
+func (w *windowsWebView) BridgePostExpr() string { return WindowsBridgePost }
+
+// SetEventHandler receives events posted by page script.
+func (w *windowsWebView) SetEventHandler(fn func(string, json.RawMessage)) {
+	w.mu.Lock()
+	w.onEvent = fn
+	w.mu.Unlock()
 }
 
 func (w *windowsWebView) RegisterScheme(scheme string, handler types.SchemeHandler) error {
@@ -395,12 +466,17 @@ func goWebViewMessageReceived(handle C.uintptr_t, name *C.char, body *C.char) {
 	b := C.GoString(body)
 
 	if n == "goBridge" {
-		parseBridgeMessage(newPlatformBridgeHost(
+		ww.mu.RLock()
+		ev := ww.onEvent
+		ww.mu.RUnlock()
+		host := newPlatformBridgeHost(
 			ww.lookupBinding,
 			ww.isTerminated,
 			ww.pump.enqueue,
 			ww.logger,
-		), b)
+		)
+		host.event = ev
+		parseBridgeMessage(host, b)
 	}
 }
 

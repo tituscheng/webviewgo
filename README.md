@@ -15,7 +15,10 @@ first-class persistence, rich JS interop, and native UI helpers.
 - **Native UI Helpers** — dialogs, clipboard, notifications, frameless windows.
 - **Profiles & Data Isolation** — platform-native data directories, configurable
   per-profile.
-- **Headless Mode** — for CI and integration testing.
+- **Headless Mode** — for CI and integration testing, including in-process `Call` of bindings.
+- **Sessions** — open the cookie jar without a window, or `Login` until a cookie appears.
+- **Virtual host** — serve `embed.FS` or an `http.Handler` on `*.localhost` (a secure context).
+- **Events, policy, and single instance** — publish to the page, classify navigations, and forward deep links to the process that already owns the profile.
 - **Cross-Platform** — macOS (WKWebView), Windows (WebView2), Linux (WebKitGTK).
 
 ## Requirements
@@ -120,6 +123,51 @@ wv.BindRaw("fastPath", func(args json.RawMessage) (json.RawMessage, error) {
 ```
 
 > **Performance note**: The default `Bind` path uses reflection and one main-thread evaluation per response. `BindRaw` combined with the library’s internal batched response pump significantly reduces overhead for high-frequency messaging.
+
+## Session login
+
+```go
+sess, err := webview.OpenSession(webview.SessionOptions{AppName: "myapp"})
+if err != nil {
+    log.Fatal(err)
+}
+defer sess.Close()
+
+err = sess.Login(ctx, "https://example.com/login", webview.UntilCookie("sid"))
+client := &http.Client{Jar: sess.Jar()}
+```
+
+`Login` closes the window when the predicate matches. Call it from the main goroutine; it runs the platform event loop on that goroutine. Cookies set by the page are written into the same SQLite jar. A session returned by `App.Session` borrows the app database, so `Close` on it does not shut the jar.
+
+## Virtual host and events
+
+```go
+wv, err := webview.New(webview.Options{
+    AppName:     "myapp",
+    VirtualHost: "app.localhost",
+    Root:        os.DirFS("ui"),
+})
+wv.Navigate(wv.VirtualURL())
+wv.Events().On("ready", func(payload json.RawMessage) {})
+_ = wv.Events().Publish("tick", 1)
+```
+
+Page script listens with `window.__webviewgo.on("tick", fn)` and emits with `window.__webviewgo.emit("ready", payload)`.
+
+## One process per profile
+
+```go
+app, err := webview.NewApp(webview.Options{
+    AppName:        "myapp",
+    SingleInstance: true,
+    LaunchURL:      os.Args[1], // optional
+    OnOpenURL: func(u *url.URL) {
+        // focus the existing window and route u
+    },
+})
+```
+
+A second launch returns `webview.ErrAlreadyRunning` after forwarding `LaunchURL`. Register the OS URL scheme in the app bundle; the library delivers it to the primary process.
 
 ## Headless Testing
 
