@@ -145,11 +145,24 @@ static void *createWebView(void *windowPtr, uintptr_t handle, int enableDevTools
     return webView;
 }
 
+// onMain runs block on the AppKit thread. Bind callbacks arrive on a Go
+// goroutine, and WKWebView throws if loadRequest runs there.
+static void onMain(void (^block)(void)) {
+    if ([NSThread isMainThread]) {
+        block();
+        return;
+    }
+    dispatch_async(dispatch_get_main_queue(), block);
+}
+
 static void webViewNavigate(void *webViewPtr, const char *url) {
     WKWebView *webView = (WKWebView *)webViewPtr;
-    NSURL *nsurl = [NSURL URLWithString:[NSString stringWithUTF8String:url]];
-    NSURLRequest *req = [NSURLRequest requestWithURL:nsurl];
-    [webView loadRequest:req];
+    NSString *raw = [NSString stringWithUTF8String:url ? url : ""];
+    onMain(^{
+        NSURL *nsurl = [NSURL URLWithString:raw];
+        if (!nsurl) return;
+        [webView loadRequest:[NSURLRequest requestWithURL:nsurl]];
+    });
 }
 
 static void webViewLoadHTML(void *webViewPtr, const char *html, const char *baseURL) {
@@ -284,17 +297,21 @@ static void windowSetMaxSize(void *windowPtr, int width, int height) {
 
 static void webViewReload(void *webViewPtr) {
     WKWebView *webView = (WKWebView *)webViewPtr;
-    [webView reload];
+    onMain(^{ [webView reload]; });
 }
 
 static void webViewGoBack(void *webViewPtr) {
     WKWebView *webView = (WKWebView *)webViewPtr;
-    if ([webView canGoBack]) [webView goBack];
+    onMain(^{
+        if ([webView canGoBack]) [webView goBack];
+    });
 }
 
 static void webViewGoForward(void *webViewPtr) {
     WKWebView *webView = (WKWebView *)webViewPtr;
-    if ([webView canGoForward]) [webView goForward];
+    onMain(^{
+        if ([webView canGoForward]) [webView goForward];
+    });
 }
 
 static void setUserAgent(void *webViewPtr, const char *ua) {
