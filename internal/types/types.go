@@ -11,13 +11,16 @@ import (
 
 // Options configures a new WebView instance.
 type Options struct {
-	DataDir     string
-	AppName     string
-	Profile     string
-	Title       string
-	Width       int
-	Height      int
-	Resizable   bool
+	DataDir   string
+	AppName   string
+	Profile   string
+	Title     string
+	Width     int
+	Height    int
+	Resizable bool
+	// HideDock keeps this macOS process out of the Dock. A helper that lives
+	// inside another app bundle otherwise shows a second copy of that icon.
+	HideDock    bool
 	Frameless   bool
 	Transparent bool
 	Center      bool

@@ -8,6 +8,7 @@ package core
 
 #import <Cocoa/Cocoa.h>
 #import <WebKit/WebKit.h>
+#import <ApplicationServices/ApplicationServices.h>
 #import <stdlib.h>
 #import <string.h>
 #import "webview_darwin_delegate.h"
@@ -18,7 +19,16 @@ static NSApplication *sharedApp(void) {
 }
 
 static void setActivationPolicyAccessory(void) {
-    [[NSApplication sharedApplication] setActivationPolicy:NSApplicationActivationPolicyAccessory];
+    NSApplication *app = [NSApplication sharedApplication];
+    [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
+    // A binary inside a regular app bundle ignores the policy until the
+    // process type changes. Launch Services otherwise keeps the parent icon.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    ProcessSerialNumber psn = {0, kCurrentProcess};
+    TransformProcessType(&psn, kProcessTransformToUIElementApplication);
+#pragma clang diagnostic pop
+    [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
 }
 
 static void setActivationPolicyRegular(void) {
@@ -579,9 +589,17 @@ func init() {
 func cBool(b bool) C.int { return C.int(boolInt(b)) }
 
 func newNative(opts types.Options) (Platform, error) {
-	C.setActivationPolicyRegular()
+	if opts.HideDock {
+		C.setActivationPolicyAccessory()
+	} else {
+		C.setActivationPolicyRegular()
+	}
 	C.installEditMenu()
 	C.activateApp()
+	// Activation can promote an accessory process back onto the Dock.
+	if opts.HideDock {
+		C.setActivationPolicyAccessory()
+	}
 
 	title := C.CString(opts.Title)
 	defer C.free(unsafe.Pointer(title))
@@ -647,6 +665,9 @@ func newNative(opts types.Options) (Platform, error) {
 	}
 
 	C.windowShow(window)
+	if opts.HideDock {
+		C.setActivationPolicyAccessory()
+	}
 
 	return wv, nil
 }
