@@ -252,7 +252,14 @@ static void wvAsyncMain(uintptr_t token) {
 
 static void windowSetTitle(void *windowPtr, const char *title) {
     NSWindow *window = (NSWindow *)windowPtr;
-    [window setTitle:[NSString stringWithUTF8String:title]];
+    // Build the NSString before dispatching, mirroring webViewNavigate:
+    // the block retains it, so the caller may free the C string as soon
+    // as this function returns. AppKit requires setTitle on the main
+    // thread; bind callbacks arrive on Go goroutines.
+    NSString *raw = [NSString stringWithUTF8String:title ? title : ""];
+    onMain(^{
+        [window setTitle:raw];
+    });
 }
 
 static void windowSetSize(void *windowPtr, int width, int height) {
