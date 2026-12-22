@@ -198,6 +198,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"os/exec"
 	"runtime"
 	"sync"
 	"time"
@@ -544,7 +545,13 @@ func (w *linuxWebView) ClipboardWriteText(text string) error {
 	return nil
 }
 
+// Notify sends a desktop notification via notify-send (libnotify).
+// Returns an error if notify-send is not available or fails.
 func (w *linuxWebView) Notify(title, body string) error {
+	cmd := exec.Command("notify-send", title, body)
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("notify-send failed (is libnotify installed?): %w", err)
+	}
 	return nil
 }
 

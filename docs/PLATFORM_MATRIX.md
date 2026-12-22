@@ -92,7 +92,7 @@ Feature-by-platform capability matrix. This is the source of truth for what work
 |---------|:-----:|:-----:|:-------:|:--------:|
 | `ClipboardReadText()` | ✅ | ✅ | ✅ | ✅ (returns `""`) |
 | `ClipboardWriteText()` | ✅ | ✅ | ✅ | ✅ (no-op) |
-| `Notify()` | ✅ (deprecated API) | ❌ | ❌ | ✅ (no-op) |
+| `Notify()` | ✅ (deprecated API) | ✅ (`notify-send`) | ❌ | ✅ (no-op) |
 | Drag & Drop | ❌ | ❌ | ❌ | ➖ |
 | Menu bar | ❌ | ❌ | ❌ | ➖ |
 | System tray | ❌ | ❌ | ❌ | ➖ |

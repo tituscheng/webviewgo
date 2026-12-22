@@ -43,7 +43,7 @@ Comprehensive inventory of all known gaps, stubs, TODOs, and technical debt in t
 | L03 | 🟠 | Custom protocols not implemented | `internal/core/protocol_linux.go` | ✅ Fixed | `webkit_web_context_register_uri_scheme` with async Go handler + response delivery |
 | L04 | 🟠 | Dialogs not implemented | `internal/core/dialog_linux.go` | ✅ Fixed | GTK file chooser + message dialog |
 | L05 | 🟠 | `SetMinSize`, `SetMaxSize`, `SetFullscreen`, `SetAlwaysOnTop` no-ops | `internal/core/webview_linux.go` | ✅ Fixed | GTK geometry hints, fullscreen, and keep-above |
-| L06 | 🟢 | Notifications no-op | `internal/core/webview_linux.go` | 🔴 Open | `Notify` returns `nil` with no action |
+| L06 | 🟢 | Notifications no-op | `internal/core/webview_linux.go` | ✅ Fixed | `Notify` uses `notify-send` (libnotify) via `exec.Command` |
 
 ### Windows (WebView2)
 
@@ -77,7 +77,7 @@ Comprehensive inventory of all known gaps, stubs, TODOs, and technical debt in t
 | A04 | 🟠 | Menu / Tray types exist but unintegrated | `pkg/webview/menu.go` | 🔴 Open | No `WebView` methods, no backend wiring |
 | A05 | 🟠 | Drag & Drop option exists but unwired | `internal/types/types.go` | 🔴 Open | `OnDrop` in `Options` never read |
 | A06 | 🟠 | Proxy option exists but unwired | `internal/types/types.go` | 🔴 Open | `Proxy` in `Options` never passed to backends |
-| A07 | 🟢 | Compat layer `New()` panics on error | `pkg/webview/compat/compat.go` | 🔴 Open | Matches old API but poor practice |
+| A07 | 🟢 | Compat layer `New()` panics on error | `pkg/webview/compat/compat.go` | ✅ Fixed | Added `NewE`, `DestroyE`, `RunE`, `NavigateE`, `EvalE`, `InitE` error-returning variants; panicking versions delegate to them |
 | A08 | 🔴 | `Eval()` signature promises `(any, error)` but always returns `(nil, nil)` on all platforms | `pkg/webview/webview.go`, `internal/core/webview*.go` | ✅ Fixed | Changed signature to `Eval(script string) error` to match actual behavior and original webview_go contract |
 
 ---
@@ -88,7 +88,7 @@ Comprehensive inventory of all known gaps, stubs, TODOs, and technical debt in t
 |---|----------|-------------|---------|--------|-------|
 | T01 | 🟡 | `internal/core` at 13.8% | `internal/core/*` | 🟡 Partial | CGO hard to test; headless tests exist but don't cover native paths |
 | T02 | 🟡 | `internal/types` at 0.0% | `internal/types/*` | ✅ Fixed | Added tests for constants, structs, DefaultOptions |
-| T03 | 🟡 | `pkg/webview/compat` at 0.0% | `pkg/webview/compat/*` | 🟡 Partial | Only compile-time alias check |
+| T03 | 🟡 | `pkg/webview/compat` at 0.0% | `pkg/webview/compat/*` | ✅ Fixed | Added table-driven tests for constants, error-returning variants, and signature verification |
 | T04 | 🟡 | JS bridge missing edge-case tests | `internal/js/bridge_test.go` | ✅ Fixed | Added tests for slice args, map args, pointer returns, error wrapping, multi-return validation |
 | T05 | 🟡 | No cross-platform integration tests | `internal/core/bridge_integration_test.go` | ✅ Fixed | `//go:build integration` tests for headless bind round-trip and `Options.Schemes` |
 | T06 | 🟡 | Dialog success paths untested | `pkg/webview/webview_test.go` | 🔴 Open | Only error paths tested (headless returns errors) |
@@ -127,3 +127,8 @@ Comprehensive inventory of all known gaps, stubs, TODOs, and technical debt in t
 | D14 | macOS scheme registration wired at webview creation | `internal/core/webview_darwin.go`, `internal/types/types.go` | v0.3 | `Options.Schemes` pre-registers handlers on `WKWebViewConfiguration`; late `RegisterScheme` returns clear error. |
 | D15 | Bridge callback id validation + unknown binding reject | `internal/core/bridge.go` | v0.3 | Prevents JS injection via crafted `cb` field; rejects unknown bindings instead of hanging promises. |
 | L03–L05 | Linux custom schemes, dialogs, window chrome | `internal/core/protocol_linux.go`, `dialog_linux.go`, `webview_linux.go` | v0.3 | WebKitGTK URI schemes, GTK dialogs, geometry/fullscreen/keep-above. |
+| D21 | `windowSetTitle` called off AppKit main thread | `internal/core/webview_darwin.go` | v0.5.0 | Dispatches title updates to the main thread via `dispatch_async`. |
+| D22 | Helper window visible on Dock | `internal/core/webview_darwin.go` | v0.5.0 | Sets `NSApplicationActivationPolicyAccessory` to keep helper windows off the Dock. |
+| D23 | WKWebView load/reload/back/forward off main thread | `internal/core/webview_darwin.go` | v0.5.0 | All navigation methods hop to the AppKit main thread before calling WebKit APIs. |
+| L06 | Linux `Notify()` no-op | `internal/core/webview_linux.go` | v0.5.0 | Implemented via `notify-send` (libnotify) subprocess call. |
+| A07 | Compat layer panics on error | `pkg/webview/compat/compat.go` | v0.5.0 | Added `*E` error-returning variants for all panicking functions. |

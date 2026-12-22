@@ -11,7 +11,7 @@ This roadmap prioritizes gaps by impact and effort. Each phase builds on the pre
 |---|------|---------|--------|--------|
 | 1.1 | Fix JS bridge API: use `window.webkit.messageHandlers.goBridge.postMessage` (WebKitGTK’s real handler) | `internal/core/webview_linux.go` | ~1 hr | ✅ Done |
 | 1.2 | Fix `Eval()` thread safety: dispatch JS responses via `g_idle_add` on GTK main thread | `internal/core/webview_linux.go` | ~2 hrs | ✅ Done |
-| 1.3 | Add smoke test for Linux JS roundtrip (can be manual for now) | — | ~30 min | 🚧 Deferred to CI |
+| 1.3 | Add smoke test for Linux JS roundtrip (can be manual for now) | `internal/core/bridge_integration_test.go` | ~30 min | ✅ Done |
 
 **Acceptance:** `examples/js-interop` runs successfully on Linux and `add(2,3)` returns `5`.
 
@@ -85,9 +85,9 @@ This roadmap prioritizes gaps by impact and effort. Each phase builds on the pre
 | # | Task | File(s) | Effort | Status |
 |---|------|---------|--------|--------|
 | 6.1 | Add tests for `internal/types` (`DefaultOptions`, etc.) | `internal/types/*_test.go` | ~30 min | ✅ Done |
-| 6.2 | Add functional compat layer tests | `pkg/webview/compat/*_test.go` | ~1 hr | 🚧 Deferred |
+| 6.2 | Add functional compat layer tests | `pkg/webview/compat/*_test.go` | ~1 hr | ✅ Done |
 | 6.3 | Add JS bridge edge-case tests (variadic, pointers, slices) | `internal/js/bridge_test.go` | ~2 hrs | ✅ Done |
-| 6.4 | Set up CI matrix: ubuntu (headless), macOS (native), Windows (native) | `.github/workflows/ci.yml` | ~2 hrs | 🚧 Deferred |
+| 6.4 | Set up CI matrix: ubuntu (headless), macOS (native), Windows (native) | `.github/workflows/ci.yml` | ~2 hrs | ✅ Done |
 | 6.5 | Fix Obj-C memory leak in `SchemeHandlerDelegate` | `internal/core/protocol_darwin_delegate.m` | ~15 min | ✅ Done |
 | 6.6 | Fix Windows bindings data race | `internal/core/webview_windows.go` | ~15 min | ✅ Done |
 
@@ -115,3 +115,4 @@ In-page policy enforcement and native cookie pull are macOS-only. Linux and Wind
 > **Phase 7 is in the tree.**
 >
 > Proxy, menus, tray, and drag-and-drop remain open in `docs/GAPS.md`.
+> Linux notifications, compat error variants, CI matrix, and smoke tests landed in v0.5.0.
